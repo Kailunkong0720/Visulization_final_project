@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Graph Layouts — Force / LinLog / Backbone / Arc / Radial</title>
+  <style>
+    :root { --bg:#0f172a; --panel:#111827; --ink:#e5e7eb; --muted:#9ca3af; --accent:#60a5fa; }
+    html, body { height:100%; margin:0; background:var(--bg); color:var(--ink); font:14px/1.4 system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial; }
+    .app { display:grid; grid-template-rows:auto 1fr; height:100%; }
+    .toolbar { display:flex; gap:12px; align-items:center; padding:10px 14px; background:var(--panel); border-bottom:1px solid #1f2937; flex-wrap:wrap; }
+    .toolbar .pill { padding:6px 10px; background:#0b1220; border:1px solid #1f2937; border-radius:999px; cursor:pointer; }
+    svg { width:100%; height:100%; display:block; background:linear-gradient(180deg, rgba(255,255,255,0.02), transparent 120px); }
+    .link { stroke:#64748b; stroke-opacity:0.6; fill:none; }
+    .node circle { stroke:#0b1220; stroke-width:1px; }
+    .tip { position:absolute; pointer-events:none; background:#0b1220; border:1px solid #1f2937; color:#e5e7eb; padding:6px 8px; border-radius:8px; font-size:12px; opacity:0; transform:translate(-50%, -120%); white-space:nowrap; z-index:3; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="toolbar">
+      <button id="forceBtn" class="pill">Force</button>
+      <button id="linlogBtn" class="pill">LinLog</button>
+      <button id="backboneBtn" class="pill">Backbone</button>
+      <button id="arcBtn" class="pill">Vanilla Arc</button>
+      <button id="symArcBtn" class="pill">Symmetric Arc</button>
+      <button id="radialBtn" class="pill">Radial</button>
+      <button id="fit" class="pill" style="margin-left:auto;">Fit to View</button>
+      <span id="stats" style="color:#9ca3af"></span>
+    </div>
+    <svg id="svg" viewBox="0 0 1200 800"></svg>
+    <div class="tip" id="tip"></div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+  <script>
+    const svg = d3.select('#svg');
+    const g = svg.append('g');
+    const linkLayer = g.append('g').attr('class','links');
+    const nodeLayer = g.append('g').attr('class','nodes');
+    const tip = d3.select('#tip');
+    const zoom = d3.zoom().scaleExtent([0.005, 8]).on('zoom', (ev)=> g.attr('transform', ev.transform));
+    svg.call(zoom);
+
+    let nodes = [], links = [], originalLinks = [], sim = null;
+    let communities = new Map();
+    let degreeMap = new Map();
+    let currentLayout = 'force';
+
+    // === Load CSV ===
+    Promise.all([
+      fetch('/undirected_graph.csv').then(r=>r.text()).then(d3.csvParse),
+      fetch('/louvain_partition_undirected.csv').then(r=>r.ok?r.text():null).then(t=>t?d3.csvParse(t):null).catch(()=>null)
+    ])
+    .then(([edges, parts])=>{
+      if (parts) {
+        for (const r of parts) {
+          const id = (r.node ?? r.Node ?? r.id ?? '').toString();
+          const comm = r.community ?? r.group ?? r.Community ?? null;
+          if (id && comm !== null) communities.set(id, comm.toString());
+        }
+      }
+      buildGraph(edges);
+      runForceLayout();
+    });
+
+    function buildGraph(rows){
+      const srcKey = findKey(rows.columns, ['src','source','s','u']);
+      const desKey = findKey(rows.columns, ['des','dst','target','tgt','o','v']);
+      const wKey = findKey(rows.columns, ['weight','w','count','freq']);
+      const nodeMap = new Map();
+      const tempLinks = [];
+      degreeMap = new Map();
+
+      rows.forEach(r=>{
+        const s = r[srcKey].toString(), d = r[desKey].toString();
+        const w = +r[wKey] || 1;
+        if(!nodeMap.has(s)) nodeMap.set(s,{id:s});
+        if(!nodeMap.has(d)) nodeMap.set(d,{id:d});
+        degreeMap.set(s, (degreeMap.get(s) || 0) + 1);
+        degreeMap.set(d, (degreeMap.get(d) || 0) + 1);
+        tempLinks.push({source:s, target:d, weight:w});
+      });
+
+      nodes = Array.from(nodeMap.values());
+      const nodeById = new Map(nodes.map(n => [n.id, n]));
+      originalLinks = tempLinks.map(l => ({
+        source: nodeById.get(l.source),
+        target: nodeById.get(l.target),
+        weight: l.weight
+      }));
+      links = [...originalLinks];
+
+      draw();
+      document.getElementById('stats').textContent = `${nodes.length.toLocaleString()} nodes · ${links.length.toLocaleString()} edges`;
+    }
+
+    function draw(){
+      const wExtent = d3.extent(links, d=>d.weight);
+      const wScale = d3.scaleSqrt().domain(wExtent).range([1, 5]);
+      const rScale = d3.scaleSqrt()
+        .domain(d3.extent(nodes, d => degreeMap.get(d.id) || 1))
+        .range([10, 40]);
+
+      linkLayer.selectAll('path')
+        .data(links, d => `${d.source.id}--${d.target.id}`)
+        .join('path')
+        .attr('class','link')
+        .attr('stroke-width', d=>wScale(d.weight));
+
+      nodeLayer.selectAll('circle')
+        .data(nodes, d=>d.id)
+        .join('circle')
+        .attr('r', d => rScale(degreeMap.get(d.id) || 1))
+        .attr('fill', d=>communities.has(d.id) ? colorCommunity(d.id) : '#60a5fa')
+        .on('mousemove', (ev, d)=>{
+          tip.style('opacity',1)
+             .style('left', ev.clientX+'px')
+             .style('top', ev.clientY+'px')
+             .html(`<b>${d.id}</b><br>degree: ${degreeMap.get(d.id) || 0}`);
+        })
+        .on('mouseleave', ()=> tip.style('opacity',0));
+    }
+
+    // === Layout Functions ===
+    function runForceLayout(){
+      currentLayout = 'force';
+      links = [...originalLinks];
+      sim?.stop();
+      sim = d3.forceSimulation(nodes)
+        .force('link', d3.forceLink(links).id(d=>d.id).distance(50))
+        .force('charge', d3.forceManyBody().strength(-300))
+        .force('center', d3.forceCenter(600,400))
+        .on('tick', ticked)
+        .on('end', fitToView);
+
+      draw(); // ✅ 改在這裡
+    }
+
+    function runLinLogLayout(){
+      currentLayout = 'force';
+      links = [...originalLinks];
+      sim?.stop();
+      sim = d3.forceSimulation(nodes)
+        .alphaDecay(0.02)
+        .force('link', d3.forceLink(links).id(d=>d.id).distance(150).strength(0.8))
+        .force('charge', d3.forceManyBody().strength(-100))
+        .force('center', d3.forceCenter(600,400))
+        .on('tick', ticked)
+        .on('end', fitToView);
+
+      draw(); // ✅ 改在這裡
+    }
+
+    function runBackboneLayout(){
+      currentLayout = 'force';
+      const sorted = [...originalLinks].sort((a,b)=>b.weight - a.weight);
+      const cutoff = Math.floor(sorted.length * 0.2);
+      links = sorted.slice(0, cutoff);
+      sim?.stop();
+      sim = d3.forceSimulation(nodes)
+        .alpha(0.6).alphaDecay(0.05)
+        .force('link', d3.forceLink(links).id(d=>d.id).distance(160).strength(0.9))
+        .force('charge', d3.forceManyBody().strength(-120))
+        .force('center', d3.forceCenter(600,400))
+        .on('tick', ticked)
+        .on('end', fitToView);
+
+      draw(); // ✅ 改在這裡
+    }
+
+    // === Arc / Radial Layouts ===
+    function runVanillaArcLayout(){
+      sim?.stop();
+      currentLayout = 'arc';
+      const spacing = 30;
+      const startX = 100;
+      const y = 400;
+      nodes.forEach((n,i)=>{
+        n.x = startX + i * spacing;
+        n.y = y;
+      });
+      ticked();
+      fitToView();
+    }
+
+    function runSymmetricArcLayout(){
+      sim?.stop();
+      currentLayout = 'symarc';
+      const clusters = d3.group(nodes, n => communities.get(n.id) || 'none');
+      const groups = Array.from(clusters.values());
+      const spacing = 30;
+      const centerX = 600;
+      const y = 400;
+      let offset = 0;
+      for (const group of groups){
+        const nMid = (group.length - 1) / 2;
+        group.forEach((n,i)=>{
+          n.x = centerX + (i - nMid) * spacing + offset;
+          n.y = y;
+        });
+        offset += (group.length + 1) * spacing;
+      }
+      ticked();
+      fitToView();
+    }
+
+    function runRadialLayout(){
+      sim?.stop();
+      currentLayout = 'radial';
+      const cx = 600, cy = 400, radius = 300;
+      const angleStep = (2*Math.PI) / nodes.length;
+      nodes.forEach((n,i)=>{
+        const angle = i * angleStep;
+        n.x = cx + radius * Math.cos(angle);
+        n.y = cy + radius * Math.sin(angle);
+      });
+      ticked();
+      fitToView();
+    }
+
+    // --- Update ---
+    function ticked(){
+      linkLayer.selectAll('path')
+        .attr('d', d=>{
+          if (currentLayout === 'arc' || currentLayout === 'symarc') {
+            const sx = d.source.x, sy = d.source.y;
+            const tx = d.target.x, ty = d.target.y;
+            const dx = tx - sx;
+            const dr = Math.max(1, Math.abs(dx));
+            return `M${sx},${sy} A${dr},${dr} 0 0,1 ${tx},${ty}`;
+          } else {
+            return `M${d.source.x},${d.source.y} L${d.target.x},${d.target.y}`;
+          }
+        });
+
+      nodeLayer.selectAll('circle')
+        .attr('cx', d=>d.x)
+        .attr('cy', d=>d.y);
+    }
+
+    // --- Utils ---
+    function fitToView(){
+      const bbox = g.node().getBBox();
+      const svgEl = svg.node();
+      const w = svgEl.clientWidth || 1200, h = svgEl.clientHeight || 800;
+      const scale = Math.min(8, 0.9 / Math.max(bbox.width / w, bbox.height / h));
+      const tx = (w - scale * (bbox.x + bbox.width/2) * 2) / 2;
+      const ty = (h - scale * (bbox.y + bbox.height/2) * 2) / 2;
+      svg.transition().duration(600).call(
+        zoom.transform,
+        d3.zoomIdentity.translate(tx,ty).scale(scale)
+      );
+    }
+
+    function findKey(cols, candidates){
+      const lower = cols.map(c=>c.toLowerCase());
+      for(const c of candidates){
+        const idx = lower.indexOf(c);
+        if(idx !== -1) return cols[idx];
+      }
+      return candidates[0];
+    }
+
+    function colorCommunity(id){
+      const comms = Array.from(new Set(nodes.map(n => communities.get(n.id)).filter(Boolean)));
+      const color = d3.scaleOrdinal(d3.schemeTableau10).domain(comms);
+      return color(communities.get(id));
+    }
+
+    // --- Buttons ---
+    document.getElementById('forceBtn').addEventListener('click', runForceLayout);
+    document.getElementById('linlogBtn').addEventListener('click', runLinLogLayout);
+    document.getElementById('backboneBtn').addEventListener('click', runBackboneLayout);
+    document.getElementById('arcBtn').addEventListener('click', runVanillaArcLayout);
+    document.getElementById('symArcBtn').addEventListener('click', runSymmetricArcLayout);
+    document.getElementById('radialBtn').addEventListener('click', runRadialLayout);
+    document.getElementById('fit').addEventListener('click', fitToView);
+  </script>
+</body>
+</html>
