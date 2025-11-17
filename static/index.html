@@ -117,7 +117,7 @@
           tip.style('opacity',1)
              .style('left', ev.clientX+'px')
              .style('top', ev.clientY+'px')
-             .html(`<b>${d.id}</b><br>degree: ${degreeMap.get(d.id) || 0}`);
+             .html(`<b>${d.id}</b><br>degree: ${degreeMap.get(d.id) || 0}<br>community: ${communities.get(d.id) ?? '—'}`);
         })
         .on('mouseleave', ()=> tip.style('opacity',0));
     }
@@ -128,7 +128,10 @@
       links = [...originalLinks];
       sim?.stop();
       sim = d3.forceSimulation(nodes)
-        .force('link', d3.forceLink(links).id(d=>d.id).distance(50))
+        .force('link', d3.forceLink(links)
+          .id(d=>d.id)
+          .distance(d => 200 / (d.weight || 1))  // 🔸 用 weight 倒數控制距離
+          .strength(0.8))
         .force('charge', d3.forceManyBody().strength(-300))
         .force('center', d3.forceCenter(600,400))
         .on('tick', ticked)
@@ -138,12 +141,15 @@
     }
 
     function runLinLogLayout(){
-      currentLayout = 'force';
+      currentLayout = 'linlog';
       links = [...originalLinks];
       sim?.stop();
       sim = d3.forceSimulation(nodes)
         .alphaDecay(0.02)
-        .force('link', d3.forceLink(links).id(d=>d.id).distance(150).strength(0.8))
+        .force('link', d3.forceLink(links)
+          .id(d=>d.id)
+          .distance(d => 200 / (d.weight || 1))  // 🔸 同樣用 weight 倒數
+          .strength(d => Math.min(1, d.weight / 5))) // 🔸 權重越大吸引越強
         .force('charge', d3.forceManyBody().strength(-100))
         .force('center', d3.forceCenter(600,400))
         .on('tick', ticked)
@@ -153,14 +159,17 @@
     }
 
     function runBackboneLayout(){
-      currentLayout = 'force';
+      currentLayout = 'backbone';
       const sorted = [...originalLinks].sort((a,b)=>b.weight - a.weight);
       const cutoff = Math.floor(sorted.length * 0.2);
       links = sorted.slice(0, cutoff);
       sim?.stop();
       sim = d3.forceSimulation(nodes)
         .alpha(0.6).alphaDecay(0.05)
-        .force('link', d3.forceLink(links).id(d=>d.id).distance(160).strength(0.9))
+        .force('link', d3.forceLink(links)
+          .id(d=>d.id)
+          .distance(d => 200 / (d.weight || 1))  // 🔸 一致使用倒數距離
+          .strength(0.9))
         .force('charge', d3.forceManyBody().strength(-120))
         .force('center', d3.forceCenter(600,400))
         .on('tick', ticked)
